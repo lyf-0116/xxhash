@@ -43,11 +43,7 @@ func Sum64String(s string) uint64 {
 // WriteString adds more data to d. It always returns len(s), nil.
 // It may be faster than Write([]byte(s)) by avoiding a copy.
 func (d *Digest) WriteString(s string) (n int, err error) {
-	d.Write(*(*[]byte)(unsafe.Pointer(&sliceHeader{s, len(s)})))
-	// d.Write always returns len(s), nil.
-	// Ignoring the return output and returning these fixed values buys a
-	// savings of 6 in the inliner's cost model.
-	return len(s), nil
+	return d.Write(*(*[]byte)(unsafe.Pointer(&sliceHeader{s, len(s)})))
 }
 
 // sliceHeader is similar to reflect.SliceHeader, but it assumes that the layout

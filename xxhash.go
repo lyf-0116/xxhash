@@ -24,16 +24,17 @@ var primes = [...]uint64{prime1, prime2, prime3, prime4, prime5}
 
 // Digest implements hash.Hash64.
 //
-// Note that a zero-valued Digest is not ready to receive writes.
-// Call Reset or create a Digest using New before calling other methods.
+// The zero value of Digest is ready to use with a zero seed.
 type Digest struct {
-	v1    uint64
-	v2    uint64
-	v3    uint64
-	v4    uint64
-	total uint64
-	mem   [32]byte
-	n     int // how much of mem is used
+	v1     uint64
+	v2     uint64
+	v3     uint64
+	v4     uint64
+	total  uint64
+	mem    [32]byte
+	n      int // how much of mem is used
+	seed   uint64
+	seeded bool // whether v1..v4 have been seeded
 }
 
 // New creates a new Digest with a zero seed.
@@ -62,7 +63,17 @@ func (d *Digest) ResetWithSeed(seed uint64) {
 	d.v3 = seed
 	d.v4 = seed - prime1
 	d.total = 0
+	d.mem = [32]byte{}
 	d.n = 0
+	d.seed = seed
+	d.seeded = true
+}
+
+// init initializes a zero-valued Digest with a zero seed.
+func (d *Digest) init() {
+	if !d.seeded {
+		d.ResetWithSeed(0)
+	}
 }
 
 // Size always returns 8 bytes.
@@ -73,6 +84,7 @@ func (d *Digest) BlockSize() int { return 32 }
 
 // Write adds more data to d. It always returns len(b), nil.
 func (d *Digest) Write(b []byte) (n int, err error) {
+	d.init()
 	n = len(b)
 	d.total += uint64(n)
 
@@ -127,6 +139,7 @@ func (d *Digest) Sum(b []byte) []byte {
 
 // Sum64 returns the current hash.
 func (d *Digest) Sum64() uint64 {
+	d.init()
 	var h uint64
 
 	if d.total >= 32 {
@@ -168,12 +181,13 @@ func (d *Digest) Sum64() uint64 {
 }
 
 const (
-	magic         = "xxh\x06"
-	marshaledSize = len(magic) + 8*5 + 32
+	magic         = "xxh\x07"
+	marshaledSize = len(magic) + 8*7 + 32
 )
 
 // MarshalBinary implements the encoding.BinaryMarshaler interface.
 func (d *Digest) MarshalBinary() ([]byte, error) {
+	d.init()
 	b := make([]byte, 0, marshaledSize)
 	b = append(b, magic...)
 	b = appendUint64(b, d.v1)
@@ -181,6 +195,8 @@ func (d *Digest) MarshalBinary() ([]byte, error) {
 	b = appendUint64(b, d.v3)
 	b = appendUint64(b, d.v4)
 	b = appendUint64(b, d.total)
+	b = appendUint64(b, d.seed)
+	b = appendUint64(b, uint64(d.n))
 	b = append(b, d.mem[:d.n]...)
 	b = b[:len(b)+len(d.mem)-d.n]
 	return b, nil
@@ -195,13 +211,30 @@ func (d *Digest) UnmarshalBinary(b []byte) error {
 		return errors.New("xxhash: invalid hash state size")
 	}
 	b = b[len(magic):]
-	b, d.v1 = consumeUint64(b)
-	b, d.v2 = consumeUint64(b)
-	b, d.v3 = consumeUint64(b)
-	b, d.v4 = consumeUint64(b)
-	b, d.total = consumeUint64(b)
-	copy(d.mem[:], b)
-	d.n = int(d.total % uint64(len(d.mem)))
+	var x Digest
+	b, x.v1 = consumeUint64(b)
+	b, x.v2 = consumeUint64(b)
+	b, x.v3 = consumeUint64(b)
+	b, x.v4 = consumeUint64(b)
+	b, x.total = consumeUint64(b)
+	b, x.seed = consumeUint64(b)
+	var n uint64
+	b, n = consumeUint64(b)
+	if n >= uint64(len(x.mem)) || n != x.total%uint64(len(x.mem)) {
+		return errors.New("xxhash: invalid hash state")
+	}
+	copy(x.mem[:], b)
+	if x.total < uint64(len(x.mem)) {
+		if x.v1 != x.seed+prime1+prime2 ||
+			x.v2 != x.seed+prime2 ||
+			x.v3 != x.seed ||
+			x.v4 != x.seed-prime1 {
+			return errors.New("xxhash: invalid hash state")
+		}
+	}
+	x.n = int(n)
+	x.seeded = true
+	*d = x
 	return nil
 }
 
