@@ -76,7 +76,7 @@ func (d *Digest) Write(b []byte) (n int, err error) {
 	n = len(b)
 	d.total += uint64(n)
 
-	memleft := d.mem[d.n&(len(d.mem)-1):]
+	memleft := d.mem[d.n:]
 
 	if d.n+n < 32 {
 		// This new data doesn't even fill the current block.
@@ -112,17 +112,9 @@ func (d *Digest) Write(b []byte) (n int, err error) {
 // Sum appends the current hash to b and returns the resulting slice.
 func (d *Digest) Sum(b []byte) []byte {
 	s := d.Sum64()
-	return append(
-		b,
-		byte(s>>56),
-		byte(s>>48),
-		byte(s>>40),
-		byte(s>>32),
-		byte(s>>24),
-		byte(s>>16),
-		byte(s>>8),
-		byte(s),
-	)
+	var a [8]byte
+	binary.BigEndian.PutUint64(a[:], s)
+	return append(b, a[:d.Size()]...)
 }
 
 // Sum64 returns the current hash.
@@ -142,28 +134,56 @@ func (d *Digest) Sum64() uint64 {
 
 	h += d.total
 
-	b := d.mem[:d.n&(len(d.mem)-1)]
+	return finalize(h, d.mem[:d.n])
+}
+
+// finalize mixes the trailing bytes b (fewer than 32) into h and applies the
+// xxHash64 avalanche. It is shared by the streaming Digest and the one-shot
+// pure-Go Sum64 so both paths tail and finalize identically.
+//
+// The per-element steps and the avalanche live in small leaf helpers that the
+// inliner folds into finalize (mid-stack inlining), so nothing here forces b
+// to escape: every helper takes scalars and returns a scalar. Keeping the tail
+// and avalanche in one place means a fix here covers every build path.
+func finalize(h uint64, b []byte) uint64 {
 	for ; len(b) >= 8; b = b[8:] {
-		k1 := round(0, u64(b[:8]))
-		h ^= k1
-		h = rol27(h)*prime1 + prime4
+		h = mix8(h, u64(b[:8]))
 	}
 	if len(b) >= 4 {
-		h ^= uint64(u32(b[:4])) * prime1
-		h = rol23(h)*prime2 + prime3
+		h = mix4(h, u32(b[:4]))
 		b = b[4:]
 	}
 	for ; len(b) > 0; b = b[1:] {
-		h ^= uint64(b[0]) * prime5
-		h = rol11(h) * prime1
+		h = mix1(h, b[0])
 	}
+	return avalanche(h)
+}
 
+// mix8 folds an 8-byte stripe into h.
+func mix8(h, k uint64) uint64 {
+	h ^= round(0, k)
+	return rol27(h)*prime1 + prime4
+}
+
+// mix4 folds a 4-byte stripe into h.
+func mix4(h uint64, k uint32) uint64 {
+	h ^= uint64(k) * prime1
+	return rol23(h)*prime2 + prime3
+}
+
+// mix1 folds a single trailing byte into h.
+func mix1(h uint64, c byte) uint64 {
+	h ^= uint64(c) * prime5
+	return rol11(h) * prime1
+}
+
+// avalanche applies the final xxHash64 dispersion.
+func avalanche(h uint64) uint64 {
 	h ^= h >> 33
 	h *= prime2
 	h ^= h >> 29
 	h *= prime3
 	h ^= h >> 32
-
 	return h
 }
 
